@@ -82,6 +82,7 @@
     if (s < 3600) return Math.round(s / 60) + " min";
     return Math.round(s / 3600) + " h";
   }
+  function hasTime(t) { return !!t && !t.startsWith("0001"); }
   function when(t) { return t && !t.startsWith("0001") ? new Date(t).toLocaleString() : "—"; }
 
   // ---------- frame ----------
@@ -187,7 +188,7 @@
         <button class="pill ${ui.filter === "attention" ? "on" : ""}" data-filter="attention">Needs attention</button>
       </div>
       <div class="toolbar">${lists}</div>
-      <p class="muted small">Last sync ${esc(ago(S.last_sync))}${S.next_sync ? " · next in " + esc(until(S.next_sync)) : ""}</p>
+      <p class="muted small">Last sync ${esc(ago(S.last_sync))}${hasTime(S.next_sync) ? " · next in " + esc(until(S.next_sync)) : ""}</p>
       ${body}`;
   }
   function card(e) {
@@ -294,7 +295,7 @@
       <div class="panel"><h2>Your lists to sync</h2>${lists}
         <p class="muted small">Every entry on these lists is matched by its MAL id and added to the Library when missing.</p>
         <div class="row"><button class="btn" data-do="preview" ${!S.mal.user ? "disabled" : ""}>Preview</button><button class="btn primary" data-do="sync">Sync now</button></div>
-        <p class="muted small">Last sync ${esc(ago(S.last_sync))}. ${S.every_hours > 0 ? `Runs every ${S.every_hours} h${S.next_sync ? ", next in " + esc(until(S.next_sync)) : ""}.` : "Scheduled syncs are off (plugin settings)."}</p></div>
+        <p class="muted small">Last sync ${esc(ago(S.last_sync))}. ${S.every_hours > 0 ? `Runs every ${S.every_hours} h${hasTime(S.next_sync) ? ", next in " + esc(until(S.next_sync)) : ""}.` : "Scheduled syncs are off (plugin settings)."}</p></div>
       <div class="panel"><h2>Library actions</h2>
         <p class="muted">Run over every synced anime, like the app's Sonarr actions.</p>
         <div class="row"><button class="btn" data-do="search_all">Search missing</button><button class="btn" data-do="refresh_all">Refresh metadata</button></div>
@@ -410,7 +411,10 @@
       <div class="panel"><h2>Matching data</h2>
         <p>${S.mapping.count ? `${S.mapping.count.toLocaleString()} MAL entries mapped, fetched ${esc(ago(S.mapping.fetched))}.` : "Not fetched yet."} It comes from the community anime-lists project and is read again weekly.</p>
         <button class="btn" data-do="remap">Fetch now</button>
-        <p class="muted small">Watashiwomite ${esc(S.version)}. Schedule and MAL client live in the plugin settings.</p></div></div>`;
+        <p class="muted small">Watashiwomite ${esc(S.version)}. Schedule and MAL client live in the plugin settings.</p></div>
+      <div class="panel"><h2>Connection test</h2>
+        <p class="muted small">For when buttons on this page don't respond. Each test loads a page inside this frame; open Watashiwomite from the sidebar again afterwards.</p>
+        <div class="row"><button class="btn" id="diagTrace">1. Reach Cloudflare</button><button class="btn" id="diagId">2. Sign-in cookie</button><button class="btn" id="diagSelf">3. Reload this page</button></div></div></div>`;
   }
   function savePrefs(change) {
     act("prefs", Object.assign({}, S.prefs, change), "Saved");
@@ -428,6 +432,9 @@
     if (t.matches("[data-pdetail]")) { openDetail(+d.pdetail, "preview"); return; }
     if (t.matches("[data-close]")) { closeModal(); return; }
     if (t.id === "refresh") { refresh(); return; }
+    if (t.id === "diagTrace") { location.replace("/cdn-cgi/trace"); return; }
+    if (t.id === "diagId") { location.replace("/cdn-cgi/access/get-identity"); return; }
+    if (t.id === "diagSelf") { location.replace(location.pathname.split("/").slice(0, 5).join("/") + "/index.html"); return; }
     if (d.do) {
       const name = d.do;
       if (name === "logout" && !confirm("Sign out of MyAnimeList?")) return;
