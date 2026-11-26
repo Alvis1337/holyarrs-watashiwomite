@@ -99,6 +99,7 @@ type PendingCode struct {
 type ScoreCache struct {
 	Mean  float64 `json:"mean"`
 	Users int     `json:"users"`
+	Title string  `json:"title,omitempty"`
 	At    int64   `json:"at"`
 }
 

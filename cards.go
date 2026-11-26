@@ -179,7 +179,11 @@ func (a *App) section(ctx context.Context, j Job) (any, error) {
 		e, onMine := mine[id]
 		name := e.MAL.Title
 		if name == "" {
-			name = fmt.Sprintf("MAL #%d", id)
+			if sc, ok := a.score(id); ok && sc.Title != "" {
+				name = sc.Title
+			} else {
+				name = fmt.Sprintf("MAL #%d", id)
+			}
 		}
 		var sub []string
 		if s := mp.Season(); s > 0 && t.Kind == "show" {
@@ -271,7 +275,7 @@ func (a *App) queueScore(id int, mean float64) {
 		return
 	}
 	if mean > 0 && !ok {
-		a.update(func(s *State) { s.Scores[id] = ScoreCache{Mean: mean, At: 0} })
+		a.update(func(s *State) { s.Scores[id] = ScoreCache{Mean: mean} })
 	}
 	select {
 	case a.scoreQ <- id:
@@ -297,7 +301,9 @@ func (a *App) scoreLoop(ctx context.Context) {
 				sleep(ctx, 5*time.Second)
 				continue
 			}
-			a.update(func(s *State) { s.Scores[id] = ScoreCache{Mean: n.Mean, Users: users, At: time.Now().Unix()} })
+			a.update(func(s *State) {
+				s.Scores[id] = ScoreCache{Mean: n.Mean, Users: users, Title: n.Title, At: time.Now().Unix()}
+			})
 			sleep(ctx, time.Second)
 		}
 	}
