@@ -274,10 +274,12 @@
       const g = { pending: [], synced: [], not_found: [], skipped: [], error: [] };
       pr.entries.forEach((e, i) => (g[e.status] || (g[e.status] = [])).push([e, i]));
       const grp = (k, title) => g[k] && g[k].length ? `<details ${k === "pending" ? "open" : ""}><summary><b>${title}</b> (${g[k].length})</summary><div class="list">${g[k].map(([e, i]) => itemRow(e, `data-pdetail="${i}"`)).join("")}</div></details>` : "";
+      const rmv = pr.removing || [];
+      const rmGrp = rmv.length ? `<details open><summary><b>Would be removed</b> (${rmv.length})</summary><div class="list">${rmv.map((c) => `<div class="item"><div class="grow"><b>${esc(c.name)}</b><span class="muted small">${esc(c.why)}</span></div></div>`).join("")}</div></details>` : "";
       preview = `<div class="panel"><div class="row between"><h2>Sync preview</h2><span class="muted small">${esc(ago(pr.at))}</span></div>
-        <p>${g.pending.length} would be added or turned on, ${g.synced.length} already in the Library, ${g.not_found.length} not found, ${g.skipped.length} skipped, ${g.error.length} errors. Nothing has been changed yet.</p>
-        ${grp("pending", "Would be added")}${grp("not_found", "Not found")}${grp("error", "Errors")}${grp("synced", "Already in the Library")}${grp("skipped", "Skipped")}
-        <div class="row" style="margin-top:12px"><button class="btn primary" data-do="sync">Sync now (${g.pending.length} new)</button><button class="btn" data-do="dismiss_preview">Dismiss</button></div></div>`;
+        <p>${g.pending.length} would be added or turned on, ${rmv.length} removed, ${g.synced.length} already in the Library, ${g.not_found.length} not found, ${g.skipped.length} skipped, ${g.error.length} errors. Nothing has been changed yet.</p>
+        ${grp("pending", "Would be added")}${rmGrp}${grp("not_found", "Not found")}${grp("error", "Errors")}${grp("synced", "Already in the Library")}${grp("skipped", "Skipped")}
+        <div class="row" style="margin-top:12px"><button class="btn primary" data-do="sync">Sync now (${g.pending.length} new${rmv.length ? ", " + rmv.length + " removed" : ""})</button><button class="btn" data-do="dismiss_preview">Dismiss</button></div></div>`;
     }
     const rm = S.removal;
     let removal = `<p class="muted">Finds titles Watashiwomite added whose anime is no longer on any synced MAL list (yours or your family's). Nothing else is ever offered.</p>
@@ -361,9 +363,9 @@
     const h = S.history || [];
     if (!h.length) return `<div class="empty">No syncs yet.</div>`;
     return `<div class="panel"><div class="row between"><h2>Sync history</h2><button class="btn small" data-do="clear_history">Clear</button></div>
-      <div style="overflow-x:auto"><table><thead><tr><th>When</th><th>List</th><th>Total</th><th>In Library</th><th>Added</th><th>Requested</th><th>Seasons on</th><th>Not found</th><th>Errors</th><th>Skipped</th><th>Took</th></tr></thead><tbody>
-      ${h.map((r) => `<tr><td>${esc(when(r.at))}</td><td>${esc(r.who === "you" ? "Yours" : r.who)}</td>${r.error ? `<td colspan="9" style="color:var(--bad)">${esc(r.error)}</td>` :
-        `<td>${r.total}</td><td>${r.synced}</td><td>${r.added}</td><td>${r.asked}</td><td>${r.seasons}</td><td>${r.not_found}</td><td>${r.errors}</td><td>${r.skipped}</td><td>${esc(r.took)}</td>`}</tr>`).join("")}
+      <div style="overflow-x:auto"><table><thead><tr><th>When</th><th>List</th><th>Total</th><th>In Library</th><th>Added</th><th>Requested</th><th>Seasons on</th><th>Removed</th><th>Not found</th><th>Errors</th><th>Skipped</th><th>Took</th></tr></thead><tbody>
+      ${h.map((r) => `<tr><td>${esc(when(r.at))}</td><td>${esc(r.who === "you" ? "Yours" : r.who)}</td>${r.error ? `<td colspan="10" style="color:var(--bad)">${esc(r.error)}</td>` :
+        `<td>${r.total}</td><td>${r.synced}</td><td>${r.added}</td><td>${r.asked}</td><td>${r.seasons}</td><td>${r.removed || 0}</td><td>${r.not_found}</td><td>${r.errors}</td><td>${r.skipped}</td><td>${esc(r.took)}</td>`}</tr>`).join("")}
       </tbody></table></div></div>`;
   }
 
@@ -399,6 +401,10 @@
         <label class="field"><span>Movies go to</span>${sel("movie_folder", S.folders || [], "movie")}</label>
         <label class="field"><span>Pick rules for shows</span>${sel("show_rules", S.rules || [], "show")}</label>
         <label class="field"><span>Pick rules for movies</span>${sel("movie_rules", S.rules || [], "movie")}</label></div>
+      <div class="panel"><h2>Taking things back out</h2>
+        ${chk("auto_remove", "Remove anime that leave your synced lists", "Only titles Watashiwomite added. Their downloads are cancelled. Preview shows what would go.")}
+        ${chk("keep_completed", "Keep anime you mark Completed on MAL")}
+        ${chk("remove_files", "Also delete their files", "Imported files go to HolyArrs' holding folder first and are emptied after its holding days. Off: the files stay on disk.")}</div>
       <div class="panel"><h2>Episode type filters</h2>
         ${chk("skip_ovas", "Skip OVAs")}${chk("skip_specials", "Skip specials")}${chk("skip_movies", "Skip movies")}
         ${chk("only_main", "Only main series", "TV and ONA series only.")}</div>

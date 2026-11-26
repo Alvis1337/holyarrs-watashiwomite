@@ -4,6 +4,7 @@ Keeps HolyArrs in step with MyAnimeList, the way the [Watashiwomite app](https:/
 
 - **Your list goes straight into the Library.** Every anime on the MAL lists you pick is matched and added, season by season: "Attack on Titan Season 3" on MAL keeps just season 3 up to date.
 - **Family lists become requests.** Anyone who links their MAL user name gets their anime asked for as them, so their weekly limits and your approval apply.
+- **It cleans up after itself.** Anime that leave the lists you sync (removed on MAL, dropped, or a list you unticked) are taken back out, with their downloads cancelled. Only titles Watashiwomite added, Completed ones kept by default, files kept unless you say otherwise.
 - **Exact matching.** Entries are matched by their MAL id through the community [anime-lists](https://github.com/Fribb/anime-lists) mapping (MAL → TVDB/TMDB, per season). Anything it doesn't cover falls back to HolyArrs' own lookup with fuzzy names, and **Fix match** pins any entry by hand.
 - **A dashboard page** inside HolyArrs: the four stats, filters and search, every entry with its poster and progress, sync preview, history, removal candidates, Library actions and your MAL status, score and episodes, saved back to MAL.
 - **Around HolyArrs:** a Home card, a MyAnimeList section on title pages, the MAL score among a title's ratings, and an Alert when a sync adds anime.
@@ -37,7 +38,8 @@ From the next sync on, their missing anime are requested as them, and each anime
 | Permission | Used for |
 |---|---|
 | `library.read`, `library.change` | Reading the Library; adding shows and movies; turning seasons on; Search missing; Refresh metadata |
-| `library.delete` | **Remove from the Library**, only for titles this plugin added, after you pick them |
+| `library.delete` | Taking out titles this plugin added once they leave your lists (can be turned off), and **Remove from the Library** |
+| `downloads.read`, `downloads.delete` | Cancelling the downloads of a title it takes out; HolyArrs leaves them running otherwise |
 | `files.folders.read`, `downloads.rules.read` | The Library folder and Pick rules choices in Settings |
 | `requests.read`, `requests.change`, `requests.users.read` | Requests for linked family members, as them; the link codes |
 | `pages.add`, `pages.home-widget`, `pages.title-section` | The dashboard page, the Home card and the title page section |

@@ -9,8 +9,10 @@ import (
 	"image/jpeg"
 	_ "image/png" // MAL sometimes serves PNG posters
 	"log"
+	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -25,13 +27,32 @@ func (a *App) thumbPath(id int) string {
 	return dataPath(a.cfg.DataDir, "thumbs", strconv.Itoa(id)+".jpg")
 }
 
+// rawPath is where a poster Go can't decode (MAL serves some as WebP) is
+// kept as it came, already small.
+func (a *App) rawPath(id int) string {
+	return dataPath(a.cfg.DataDir, "thumbs", strconv.Itoa(id)+".raw")
+}
+
+func (a *App) haveThumb(id int) bool {
+	for _, p := range []string{a.thumbPath(id), a.rawPath(id)} {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // thumbURI is the kept thumbnail as a data: address, or "".
 func (a *App) thumbURI(id int) string {
-	b, err := os.ReadFile(a.thumbPath(id))
-	if err != nil || len(b) == 0 {
-		return ""
+	if b, err := os.ReadFile(a.thumbPath(id)); err == nil && len(b) > 0 {
+		return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(b)
 	}
-	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(b)
+	if b, err := os.ReadFile(a.rawPath(id)); err == nil && len(b) > 0 {
+		if t := http.DetectContentType(b); strings.HasPrefix(t, "image/") {
+			return "data:" + t + ";base64," + base64.StdEncoding.EncodeToString(b)
+		}
+	}
+	return ""
 }
 
 // makeThumb fetches one poster and keeps a small copy.
@@ -42,6 +63,14 @@ func (a *App) makeThumb(ctx context.Context, id int, url string) error {
 	}
 	src, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
+		// Not JPEG or PNG: keep MAL's own (medium, a few tens of KB) when it
+		// is an image a browser shows.
+		if t := http.DetectContentType(raw); strings.HasPrefix(t, "image/") && len(raw) <= 120<<10 {
+			if err := ensureDir(dataPath(a.cfg.DataDir, "thumbs")); err != nil {
+				return err
+			}
+			return os.WriteFile(a.rawPath(id), raw, 0o600)
+		}
 		return err
 	}
 	out := shrink(src, thumbW, thumbH)
@@ -128,7 +157,7 @@ func (a *App) thumbLoop(ctx context.Context) {
 			if u == "" || time.Since(failed[id]) < 24*time.Hour {
 				continue
 			}
-			if _, err := os.Stat(a.thumbPath(id)); err == nil {
+			if a.haveThumb(id) {
 				continue
 			}
 			if err := a.makeThumb(ctx, id, u); err != nil {

@@ -96,6 +96,8 @@ func (f *fakeHolyArrs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"links":[{"user_id":7,"external":"nick","created_at":"x"}]}`)
 	case "GET /api/v1/plugin-hooks/users":
 		io.WriteString(w, `{"users":[{"id":7,"name":"Nick"}]}`)
+	case "GET /api/v1/downloads/view":
+		io.WriteString(w, `{"downloads":[{"id":900,"title_id":50},{"id":901,"title_id":51},{"id":0,"title_id":51},{"id":902,"title_id":1}]}`)
 	case "POST /api/v1/asks":
 		w.WriteHeader(201)
 		io.WriteString(w, `{}`)
@@ -378,5 +380,93 @@ func TestFamilyOn131(t *testing.T) {
 	}
 	if asks := ha.exact("POST", "/api/v1/asks"); len(asks) != 1 || asks[0].ForUser != "7" {
 		t.Errorf("asks: %+v", asks)
+	}
+}
+
+// Titles the plugin added are taken out once their anime leave the synced
+// lists: downloads first, Completed kept, nothing when MAL answers empty.
+func TestAutoRemove(t *testing.T) {
+	ha := &fakeHolyArrs{}
+	hs := httptest.NewServer(ha)
+	defer hs.Close()
+	var mu sync.Mutex
+	owner := listJSON(
+		malItem(32281, "Kimi no Na wa.", "movie", "watching", 0),
+		malItem(55555, "Unmapped Show", "tv", "watching", 0),
+	)
+	ms := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path == "/v2/users/@me/animelist" {
+			io.WriteString(w, owner)
+			return
+		}
+		http.Error(w, "{}", 404)
+	}))
+	defer ms.Close()
+	oldAPI := malAPI
+	malAPI = ms.URL + "/v2"
+	defer func() { malAPI = oldAPI }()
+	a := newApp(Config{DataDir: t.TempDir(), Target: hs.URL, Token: "tok", MALClientID: "cid"})
+	a.mal.tok = &malToken{Access: "a", Refresh: "r", Expires: time.Now().Add(time.Hour), User: "me"}
+	idx, _ := parseMappings([]byte(sampleMappings))
+	a.maps.set(idx, time.Now())
+	a.update(func(s *State) { s.Prefs.FamilyOn = false })
+	if err := a.RunAll(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(ha.exact("POST", "/api/v1/titles")) + len(ha.exact("POST", "/api/v1/shows")); n != 2 {
+		t.Fatalf("first sync adds 2, added %d", n)
+	}
+
+	// An empty answer from MAL (an outage, say) removes nothing.
+	mu.Lock()
+	owner = listJSON()
+	mu.Unlock()
+	if err := a.RunAll(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if c := append(ha.exact("POST", "/api/v1/titles/50/delete"), ha.exact("POST", "/api/v1/titles/51/delete")...); len(c) != 0 {
+		t.Fatalf("removed on an empty list: %+v", c)
+	}
+
+	// The movie is now Completed (kept); the show moved to Plan to watch (removed).
+	mu.Lock()
+	owner = listJSON(
+		malItem(32281, "Kimi no Na wa.", "movie", "completed", 9),
+		malItem(55555, "Unmapped Show", "tv", "plan_to_watch", 0),
+	)
+	mu.Unlock()
+	if err := a.RunAll(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if a.preview == nil || len(a.preview.Removing) != 1 || a.preview.Removing[0].TitleID != 51 {
+		t.Fatalf("preview shows one removal: %+v", a.preview)
+	}
+	if c := ha.changes("POST /api/v1/titles/51/delete"); len(c) != 0 {
+		t.Fatal("a preview removed something")
+	}
+	if err := a.RunAll(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if c := ha.exact("POST", "/api/v1/downloads/901/remove"); len(c) != 1 || c[0].Body["delete_files"] != true || c[0].Body["search_again"] != false {
+		t.Errorf("its download cancelled: %+v", c)
+	}
+	if c := ha.exact("POST", "/api/v1/downloads/900/remove"); len(c) != 0 {
+		t.Error("the kept movie's download was touched")
+	}
+	if c := ha.exact("POST", "/api/v1/titles/51/delete"); len(c) != 1 || c[0].Body["delete_files"] != false {
+		t.Errorf("show removed, files kept: %+v", c)
+	}
+	if c := ha.exact("POST", "/api/v1/titles/50/delete"); len(c) != 0 {
+		t.Error("the Completed movie was removed")
+	}
+	if c := ha.exact("POST", "/api/v1/titles/1/delete"); len(c) != 0 {
+		t.Error("a title the plugin did not add was removed")
+	}
+	var h History
+	a.view(func(s *State) { h = s.History[0] })
+	if h.Removed != 1 {
+		t.Errorf("history: %+v", h)
 	}
 }

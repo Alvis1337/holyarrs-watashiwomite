@@ -24,13 +24,20 @@ type Prefs struct {
 	MovieFolder    int64    `json:"movie_folder"`
 	ShowRules      int64    `json:"show_rules"`
 	MovieRules     int64    `json:"movie_rules"`
-	Notify         bool     `json:"notify"` // an Alert when a sync adds or asks
+	Notify         bool     `json:"notify"`         // an Alert when a sync adds or asks
+	AutoRemove     bool     `json:"auto_remove"`    // take out titles it added once they leave the synced lists
+	KeepCompleted  bool     `json:"keep_completed"` // ...but not ones marked Completed on MAL
+	RemoveFiles    bool     `json:"remove_files"`   // removed titles' imported files go to HolyArrs' holding folder
+	V              int      `json:"v"`              // which defaults have been filled in
 }
+
+const prefsV = 2
 
 func defaultPrefs() Prefs {
 	return Prefs{
 		Statuses: []string{"watching"}, FamilyOn: true, FamilyStatuses: []string{"watching", "plan_to_watch"},
 		SkipSpecials: true, ScoreHigh: 8, ScoreMed: 6, ListSeasons: true, SearchOnAdd: true, Notify: true,
+		AutoRemove: true, KeepCompleted: true, V: prefsV,
 	}
 }
 
@@ -74,6 +81,7 @@ type History struct {
 	Errors   int       `json:"errors"`
 	Skipped  int       `json:"skipped"`
 	Seasons  int       `json:"seasons"` // seasons turned on for titles already in the Library
+	Removed  int       `json:"removed"` // titles taken out because they left the lists
 	Took     string    `json:"took"`
 	Error    string    `json:"error,omitempty"`
 }
@@ -134,6 +142,9 @@ const historyMax = 50
 func (s *State) fill() {
 	if s.Prefs.Statuses == nil {
 		s.Prefs = defaultPrefs()
+	}
+	if s.Prefs.V < 2 { // settings saved before automatic removal existed
+		s.Prefs.AutoRemove, s.Prefs.KeepCompleted, s.Prefs.V = true, true, prefsV
 	}
 	if s.Overrides == nil {
 		s.Overrides = map[int]Override{}

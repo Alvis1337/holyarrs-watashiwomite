@@ -43,9 +43,10 @@ type App struct {
 
 // Preview is what a sync would do, written nowhere.
 type Preview struct {
-	At      time.Time `json:"at"`
-	Entries []Entry   `json:"entries"`
-	Summary History   `json:"summary"`
+	At       time.Time          `json:"at"`
+	Entries  []Entry            `json:"entries"`
+	Summary  History            `json:"summary"`
+	Removing []RemovalCandidate `json:"removing"` // what automatic removal would take out
 }
 
 var errBusy = errors.New("another sync or batch is running; wait for it to finish")

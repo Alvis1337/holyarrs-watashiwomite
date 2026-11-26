@@ -233,6 +233,33 @@ func (h *HA) Delete(ctx context.Context, titleID int64, deleteFiles bool) error 
 		map[string]any{"apply": true, "delete_files": deleteFiles}, nil)
 }
 
+// DownloadsOf is the ids of the Downloads HolyArrs holds for one title.
+func (h *HA) DownloadsOf(ctx context.Context, titleID int64) ([]int64, error) {
+	var v struct {
+		Downloads []struct {
+			ID      int64 `json:"id"`
+			TitleID int64 `json:"title_id"`
+		} `json:"downloads"`
+	}
+	if err := h.do(ctx, "GET", "/api/v1/downloads/view?limit=1000", 0, nil, &v); err != nil {
+		return nil, err
+	}
+	var out []int64
+	for _, d := range v.Downloads {
+		if d.ID > 0 && d.TitleID == titleID {
+			out = append(out, d.ID)
+		}
+	}
+	return out, nil
+}
+
+// RemoveDownload takes a Download out of the Downloader with its data, and
+// neither turns the release down nor searches again.
+func (h *HA) RemoveDownload(ctx context.Context, id int64) error {
+	return h.do(ctx, "POST", fmt.Sprintf("/api/v1/downloads/%d/remove", id), 0,
+		map[string]any{"delete_files": true, "turn_down": false, "search_again": false}, nil)
+}
+
 type Folder struct {
 	ID    int64  `json:"id"`
 	Path  string `json:"path"`

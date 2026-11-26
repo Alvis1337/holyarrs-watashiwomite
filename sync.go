@@ -91,9 +91,23 @@ func (a *App) syncOwner(ctx context.Context, preview bool) (History, error) {
 		return h, errors.New("HolyArrs did not give the plugin an address")
 	}
 	a.progress.set("Reading your MAL list…", 0, 0)
-	list, err := a.mal.List(ctx, "", p.Statuses)
+	// The whole list, so removal can tell "left the synced lists" from
+	// "marked Completed" from "gone from MAL".
+	all, err := a.mal.List(ctx, "", nil)
 	if err != nil {
 		return h, err
+	}
+	statusOf := make(map[int]string, len(all))
+	want := map[string]bool{}
+	for _, s := range p.Statuses {
+		want[s] = true
+	}
+	var list []MALEntry
+	for _, e := range all {
+		statusOf[e.ID] = e.Status
+		if want[e.Status] {
+			list = append(list, e)
+		}
 	}
 	a.progress.set("Reading the Library…", 0, len(list))
 	lib, err := a.library(ctx, 0)
@@ -215,12 +229,27 @@ func (a *App) syncOwner(ctx context.Context, preview bool) (History, error) {
 		}
 		entries = append(entries, en)
 	}
+	// Titles this plugin added whose anime left the synced lists.
+	var removing []RemovalCandidate
+	if p.AutoRemove && len(all) > 0 {
+		removing = a.leftLists(entries, statusOf, byPlugin, lib, p)
+	}
+	if !preview {
+		for i, c := range removing {
+			a.progress.set(fmt.Sprintf("Removing %d/%d: %s", i+1, len(removing), c.Name), i, len(removing))
+			if err := a.removeTitle(ctx, c.TitleID, p.RemoveFiles); err != nil {
+				log.Printf("remove %s: %v", c.Name, err)
+				continue
+			}
+			h.Removed++
+		}
+	}
 	h.Total = len(entries)
 	h.Took = time.Since(start).Round(time.Second).String()
 	sortEntries(entries)
 	if preview {
 		a.previewMu.Lock()
-		a.preview = &Preview{At: time.Now(), Entries: entries, Summary: h}
+		a.preview = &Preview{At: time.Now(), Entries: entries, Summary: h, Removing: removing}
 		a.previewMu.Unlock()
 		return h, nil
 	}
@@ -229,10 +258,81 @@ func (a *App) syncOwner(ctx context.Context, preview bool) (History, error) {
 		s.addHistory(h)
 	})
 	a.forgetLibrary()
-	if h.Added > 0 || h.Seasons > 0 {
-		a.notifyAdded(ctx, entries, h)
+	if h.Added > 0 || h.Seasons > 0 || h.Removed > 0 {
+		a.notifyAdded(ctx, entries, h, removing)
 	}
 	return h, nil
+}
+
+// leftLists is the titles Watashiwomite added that no synced list holds any
+// more: not this sync's entries, not a linked person's. With KeepCompleted, an
+// anime marked Completed on MAL stays. Titles already gone from HolyArrs are
+// forgotten.
+func (a *App) leftLists(entries []Entry, statusOf map[int]string, byPlugin map[int64]int, lib *Library, p Prefs) []RemovalCandidate {
+	onList := map[int64]bool{}
+	for _, e := range entries {
+		if e.TitleID > 0 && e.Status != StSkipped {
+			onList[e.TitleID] = true
+		}
+	}
+	a.view(func(s *State) {
+		for _, ps := range s.People {
+			for _, e := range ps.Entries {
+				if e.TitleID > 0 {
+					onList[e.TitleID] = true
+				}
+			}
+		}
+	})
+	var out, gone []RemovalCandidate
+	for tid, mal := range byPlugin {
+		t := lib.byID[tid]
+		if t == nil {
+			gone = append(gone, RemovalCandidate{TitleID: tid})
+			continue
+		}
+		if onList[tid] {
+			continue
+		}
+		st := statusOf[mal]
+		if p.KeepCompleted && st == "completed" {
+			continue
+		}
+		why := "Not on MyAnimeList any more"
+		if st != "" {
+			why = "Now " + statusLabel[st] + " on MAL, not a synced list"
+		}
+		out = append(out, RemovalCandidate{TitleID: tid, Name: t.Name, Kind: t.Kind, MALID: mal, Why: why})
+	}
+	if len(gone) > 0 && len(lib.titles) > 0 {
+		a.update(func(s *State) {
+			for _, g := range gone {
+				delete(s.ByPlugin, g.TitleID)
+			}
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name) })
+	return out
+}
+
+// removeTitle takes one title the plugin added out of HolyArrs: first its
+// downloads (cancelled, partial data deleted; HolyArrs keeps them otherwise),
+// then the title itself.
+func (a *App) removeTitle(ctx context.Context, titleID int64, deleteFiles bool) error {
+	if ds, err := a.ha.DownloadsOf(ctx, titleID); err == nil {
+		for _, d := range ds {
+			if err := a.ha.RemoveDownload(ctx, d); err != nil {
+				log.Printf("download %d of title %d: %v", d, titleID, err)
+			}
+		}
+	} else {
+		log.Printf("downloads of title %d: %v", titleID, err)
+	}
+	if err := a.ha.Delete(ctx, titleID, deleteFiles); err != nil {
+		return err
+	}
+	a.update(func(s *State) { delete(s.ByPlugin, titleID) })
+	return nil
 }
 
 func hasSeason(ss []Season, n int) bool {
@@ -566,13 +666,12 @@ func (a *App) Remove(ctx context.Context, ids []int64, deleteFiles bool) (int, e
 			continue
 		}
 		a.progress.set(fmt.Sprintf("Removing %d/%d", i+1, len(ids)), i, len(ids))
-		if err := a.ha.Delete(ctx, id, deleteFiles); err != nil {
+		if err := a.removeTitle(ctx, id, deleteFiles); err != nil {
 			log.Printf("remove %d: %v", id, err)
 			continue
 		}
 		n++
 		a.update(func(s *State) {
-			delete(s.ByPlugin, id)
 			for i := range s.Entries {
 				if s.Entries[i].TitleID == id {
 					s.Entries[i].TitleID, s.Entries[i].Status, s.Entries[i].Message = 0, StPending, "Removed from the Library"
@@ -648,7 +747,7 @@ func (a *App) Batch(ctx context.Context, what string) (int, error) {
 	return n, nil
 }
 
-func (a *App) notifyAdded(ctx context.Context, es []Entry, h History) {
+func (a *App) notifyAdded(ctx context.Context, es []Entry, h History, removed []RemovalCandidate) {
 	var on bool
 	a.view(func(s *State) { on = s.Prefs.Notify })
 	if !on || a.ha == nil {
@@ -660,11 +759,28 @@ func (a *App) notifyAdded(ctx context.Context, es []Entry, h History) {
 			names = append(names, e.MAL.Title)
 		}
 	}
-	subject := "Watashiwomite added " + plural(h.Added, "anime", "anime")
-	if h.Added == 0 {
-		subject = "Watashiwomite turned on " + plural(h.Seasons, "season", "seasons")
+	var parts []string
+	if h.Added > 0 {
+		parts = append(parts, "added "+plural(h.Added, "anime", "anime"))
 	}
+	if h.Seasons > 0 {
+		parts = append(parts, "turned on "+plural(h.Seasons, "season", "seasons"))
+	}
+	if h.Removed > 0 {
+		parts = append(parts, "removed "+plural(h.Removed, "title", "titles"))
+	}
+	subject := "Watashiwomite " + strings.Join(parts, ", ")
 	text := strings.Join(names, ", ")
+	if h.Removed > 0 {
+		var rn []string
+		for _, r := range removed {
+			rn = append(rn, r.Name)
+		}
+		if text != "" {
+			text += ". "
+		}
+		text += "Removed (left your lists): " + strings.Join(rn, ", ")
+	}
 	if text == "" {
 		text = "From your MyAnimeList list."
 	}

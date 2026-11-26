@@ -11,7 +11,7 @@
     "Each sync reads the MAL lists you pick and matches every entry by its MAL id.",
     "Your missing anime are added to the Library, only the seasons on your list kept up to date.",
     "Family members link their MAL username with a code; their missing anime become requests.",
-    "The page shows every entry, a preview before syncing, history and what could be removed."
+    "The page shows every entry, a preview before syncing, and history; anime that leave your lists are taken back out."
   ],
   "category": "Lists",
   "licence": "Unlicense",
@@ -32,6 +32,8 @@
       "library.read",
       "library.change",
       "library.delete",
+      "downloads.read",
+      "downloads.delete",
       "files.folders.read",
       "downloads.rules.read",
       "requests.read",
