@@ -38,6 +38,13 @@
     if (leaving) return;
     leaving = true;
     document.body.classList.add("busy");
+    // If the reload never arrives (a sign-in in front of HolyArrs dropping it,
+    // or the page's ten minutes are up), say so instead of staying grey.
+    setTimeout(() => {
+      leaving = false;
+      document.body.classList.remove("busy");
+      toast("That didn't reach the plugin. Open Watashiwomite again from the sidebar; if it keeps happening, sign out of the sign-in in front of HolyArrs and back in.", true);
+    }, 8000);
     location.replace(BASE + path);
   }
   // act runs one action: the frame reloads with its result.
