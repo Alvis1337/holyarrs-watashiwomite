@@ -1,0 +1,47 @@
+{
+  "id": "watashiwomite",
+  "name": "Watashiwomite",
+  "author": "Alvis1337",
+  "description": "Syncs MyAnimeList lists into HolyArrs: your list adds shows and movies, linked family lists become requests.",
+  "long_description": "Watashiwomite reads MyAnimeList lists and keeps HolyArrs in step. Your own list (signed in with MAL) adds anime straight to the Library, season by season, with score-based keep up to date. Family members who link their MAL username get requests instead, under their own weekly limits. Entries are matched by MAL id through the community anime-lists mapping, with a fuzzy title fallback and a manual Fix match. A dashboard page shows every entry, sync previews, history, removal candidates and lets you change your MAL status. Title pages get a MyAnimeList section and the MAL score.",
+  "whats_new": "First release.",
+  "how_it_works": [
+    "Sign in to MyAnimeList from the Watashiwomite page with your own MAL API client.",
+    "Each sync reads the MAL lists you pick and matches every entry by its MAL id.",
+    "Your missing anime are added to the Library, only the seasons on your list kept up to date.",
+    "Family members link their MAL username with a code; their missing anime become requests.",
+    "The page shows every entry, a preview before syncing, history and what could be removed."
+  ],
+  "category": "Lists",
+  "licence": "Unlicense",
+  "repo": "https://github.com/Alvis1337/holyarrs-watashiwomite",
+  "support_url": "https://github.com/Alvis1337/holyarrs-watashiwomite/issues",
+  "support_email": "SUPPORT_EMAIL_TBD",
+  "icon_file": "icon.svg",
+  "min_app_version": "1.3.0",
+  "access": {
+    "hosts": ["myanimelist.net", "api.myanimelist.net", "cdn.myanimelist.net", "raw.githubusercontent.com"],
+    "folders": [],
+    "actions": [
+      "library.read",
+      "library.change",
+      "library.delete",
+      "files.folders.read",
+      "downloads.rules.read",
+      "requests.read",
+      "requests.change",
+      "requests.users.read",
+      "pages.add",
+      "pages.home-widget",
+      "pages.title-section",
+      "sources.metadata",
+      "alerts.webhooks.send"
+    ]
+  },
+  "settings": [
+    {"key": "mal_client_id", "label": "MAL Client ID", "type": "text", "help": "From myanimelist.net/apiconfig. Create an app, then copy its Client ID here."},
+    {"key": "mal_client_secret", "label": "MAL Client Secret", "type": "secret", "help": "Only when your MAL app is the web type. Leave empty for the other type."},
+    {"key": "mal_redirect_uri", "label": "MAL App Redirect URL", "type": "text", "default": "http://localhost/", "help": "Exactly the App Redirect URL saved in your MAL app. After signing in you paste the address you land on."},
+    {"key": "sync_every_hours", "label": "Sync every (hours)", "type": "number", "default": 6, "help": "0 turns scheduled syncs off; Sync now on the page still works."}
+  ]
+}
