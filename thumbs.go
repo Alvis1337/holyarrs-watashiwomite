@@ -149,7 +149,6 @@ func (a *App) thumbLoop(ctx context.Context) {
 			}
 		}
 		a.previewMu.Unlock()
-		made := 0
 		for id, u := range want {
 			if ctx.Err() != nil {
 				return
@@ -165,7 +164,6 @@ func (a *App) thumbLoop(ctx context.Context) {
 				log.Printf("poster %d: %v", id, err)
 				continue
 			}
-			made++
 			sleep(ctx, 250*time.Millisecond)
 		}
 		select {
