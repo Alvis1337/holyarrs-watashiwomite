@@ -8,24 +8,27 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
-	"path"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
 //go:embed web/*
 var webFiles embed.FS
 
-// The plugin page runs in a sandboxed frame that may load only its own files
-// (connect-src 'none'). So the page reads its data as a script
-// (state/<n>.js) and sends commands the same way: it adds a script tag for
-// cmd/<key>/<n>/<name>/<args>.js and the answer calls back into the page.
-// The key is new on every start and only written into index.html, which
-// HolyArrs hands only to the owner, behind a short-lived address.
+// The plugin page runs in a sandboxed frame with an opaque origin, and
+// HolyArrs 1.3.1 sends every page file with Cross-Origin-Resource-Policy:
+// same-origin, so the frame can load no file by address: no script, style,
+// image or data file. What it can do is navigate itself. So every answer is
+// the whole page, with its style, script, data and poster thumbnails inside:
+//
+//	index.html                        the page
+//	v/<view>.html                     the page again, showing that view
+//	c/<key>/<cmd>/<args>/<view>.html  run a command, then the page with its result
+//
+// <view> and <args> are base64url JSON. The key is new on every start and
+// only written into the page, which HolyArrs hands only to the owner.
 
 type pageAnswer struct {
 	Status int    `json:"status"`
@@ -58,81 +61,121 @@ func (a *App) pageFile(ctx context.Context, appCtx context.Context, j Job) (any,
 	p := in.Path
 	switch {
 	case p == "index.html":
-		b, err := webFiles.ReadFile("web/index.html")
-		if err != nil {
+		return a.renderPage(ctx, nil, nil), nil
+	case strings.HasPrefix(p, "v/") && strings.HasSuffix(p, ".html"):
+		view, _ := decodeArg(strings.TrimSuffix(strings.TrimPrefix(p, "v/"), ".html"))
+		return a.renderPage(ctx, view, nil), nil
+	case strings.HasPrefix(p, "c/") && strings.HasSuffix(p, ".html"):
+		parts := strings.Split(strings.TrimSuffix(strings.TrimPrefix(p, "c/"), ".html"), "/")
+		if len(parts) != 4 {
 			return notFound(), nil
 		}
-		return pageAnswer{Status: 200, Body: []byte(strings.ReplaceAll(string(b), "{{KEY}}", a.nonce))}, nil
-	case p == "app.js" || p == "app.css" || p == "icon.svg":
-		b, err := webFiles.ReadFile("web/" + p)
-		if err != nil {
-			return notFound(), nil
+		view, _ := decodeArg(parts[3])
+		r := &cmdReply{Cmd: parts[1]}
+		if parts[0] != a.nonce {
+			r.Error = "The plugin restarted, so that action was not run. Try it again."
+			return a.renderPage(ctx, view, r), nil
 		}
-		return pageAnswer{Status: 200, Body: b}, nil
-	case strings.HasPrefix(p, "state/") && strings.HasSuffix(p, ".js"):
-		b, err := json.Marshal(a.pageState(ctx))
+		args, err := decodeArg(parts[2])
 		if err != nil {
-			return nil, err
+			r.Error = "That action could not be read."
+			return a.renderPage(ctx, view, r), nil
 		}
-		return pageAnswer{Status: 200, Body: []byte("window.__wmState(" + string(b) + ");")}, nil
-	case strings.HasPrefix(p, "img/"):
-		return a.picture(ctx, strings.TrimSuffix(strings.TrimPrefix(p, "img/"), path.Ext(p))), nil
-	case strings.HasPrefix(p, "cmd/") && strings.HasSuffix(p, ".js"):
-		return a.command(ctx, appCtx, strings.TrimSuffix(strings.TrimPrefix(p, "cmd/"), ".js")), nil
+		data, err := a.run(ctx, appCtx, parts[1], args)
+		r.OK, r.Data = err == nil, data
+		if err != nil {
+			r.Error = err.Error()
+		}
+		return a.renderPage(ctx, view, r), nil
 	}
 	return notFound(), nil
 }
 
-// ---- posters ----
+// decodeArg reads one base64url JSON path part; "_" is empty.
+func decodeArg(s string) (json.RawMessage, error) {
+	if s == "" || s == "_" {
+		return json.RawMessage("{}"), nil
+	}
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil || !json.Valid(b) {
+		return json.RawMessage("{}"), errors.New("bad argument")
+	}
+	return b, nil
+}
 
-var picMu sync.Mutex
+// pageBoot is everything the page script starts from.
+type pageBoot struct {
+	Key    string            `json:"key"`
+	State  pageState         `json:"state"`
+	View   json.RawMessage   `json:"view,omitempty"`
+	Result *cmdReply         `json:"result,omitempty"`
+	Thumbs map[string]string `json:"thumbs"`
+	Built  time.Time         `json:"built"`
+}
 
-func (a *App) picture(ctx context.Context, idText string) pageAnswer {
-	id, err := strconv.Atoi(idText)
-	if err != nil || id <= 0 {
+// renderPage is the whole page: style, script, data and the posters the
+// current view shows.
+func (a *App) renderPage(ctx context.Context, view json.RawMessage, r *cmdReply) pageAnswer {
+	tpl, err1 := webFiles.ReadFile("web/index.html")
+	css, err2 := webFiles.ReadFile("web/app.css")
+	js, err3 := webFiles.ReadFile("web/app.js")
+	icon, err4 := webFiles.ReadFile("web/icon.svg")
+	if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
 		return notFound()
 	}
-	file := dataPath(a.cfg.DataDir, "img", strconv.Itoa(id)+".jpg")
-	if b, err := os.ReadFile(file); err == nil {
-		return pageAnswer{Status: 200, Body: b}
-	}
-	// Only posters of entries the plugin already knows, never any address.
-	var u string
-	a.view(func(s *State) {
-		for _, e := range s.Entries {
-			if e.MAL.ID == id {
-				u = e.MAL.Picture
-			}
-		}
-		for _, ps := range s.People {
-			for _, e := range ps.Entries {
-				if u == "" && e.MAL.ID == id {
-					u = e.MAL.Picture
-				}
-			}
-		}
-	})
-	a.previewMu.Lock()
-	if u == "" && a.preview != nil {
-		for _, e := range a.preview.Entries {
-			if e.MAL.ID == id {
-				u = e.MAL.Picture
-			}
+	boot := pageBoot{Key: a.nonce, State: a.pageState(ctx), View: view, Result: r, Thumbs: map[string]string{}, Built: time.Now()}
+	for _, id := range thumbIDs(boot.State, view) {
+		if u := a.thumbURI(id); u != "" {
+			boot.Thumbs[strconv.Itoa(id)] = u
 		}
 	}
-	a.previewMu.Unlock()
-	if u == "" {
-		return notFound()
-	}
-	b, err := a.mal.Picture(ctx, u)
+	a.wakeThumbs()
+	b, err := json.Marshal(boot) // escapes <, > and &, so it is safe inside <script>
 	if err != nil {
 		return notFound()
 	}
-	picMu.Lock()
-	_ = ensureDir(dataPath(a.cfg.DataDir, "img"))
-	_ = os.WriteFile(file, b, 0o600)
-	picMu.Unlock()
-	return pageAnswer{Status: 200, Body: b}
+	page := strings.NewReplacer(
+		"{{CSS}}", string(css),
+		"{{ICON}}", "data:image/svg+xml;base64,"+base64.StdEncoding.EncodeToString(icon),
+		"{{BOOT}}", string(b),
+		"{{JS}}", strings.ReplaceAll(string(js), "</script", `<\/script`),
+	).Replace(string(tpl))
+	return pageAnswer{Status: 200, Body: []byte(page)}
+}
+
+// thumbIDs is the posters one view needs, so a page carries only those.
+func thumbIDs(st pageState, view json.RawMessage) []int {
+	var v struct {
+		Tab     string  `json:"tab"`
+		FamOpen []int64 `json:"famOpen"`
+	}
+	_ = json.Unmarshal(view, &v)
+	var ids []int
+	switch v.Tab {
+	case "", "dashboard":
+		for _, e := range st.Entries {
+			ids = append(ids, e.MAL.ID)
+		}
+	case "sync":
+		if st.Preview != nil {
+			for _, e := range st.Preview.Entries {
+				ids = append(ids, e.MAL.ID)
+			}
+		}
+	case "family":
+		open := map[int64]bool{}
+		for _, id := range v.FamOpen {
+			open[id] = true
+		}
+		for _, ps := range st.People {
+			if open[ps.UserID] {
+				for _, e := range ps.Entries {
+					ids = append(ids, e.MAL.ID)
+				}
+			}
+		}
+	}
+	return ids
 }
 
 // ---- the page's data ----
@@ -234,38 +277,10 @@ func (a *App) metaLoop(ctx context.Context) {
 // ---- commands ----
 
 type cmdReply struct {
+	Cmd   string `json:"cmd"`
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
 	Data  any    `json:"data,omitempty"`
-}
-
-// command runs one page command. Long work (syncs, batches) starts in the
-// background and the page watches its progress; the rest answers at once,
-// inside HolyArrs' ten-second limit for a page file.
-func (a *App) command(ctx, appCtx context.Context, rest string) pageAnswer {
-	parts := strings.SplitN(rest, "/", 4)
-	if len(parts) < 3 || parts[0] != a.nonce {
-		return pageAnswer{Status: 200, Body: []byte("window.__wmStale && window.__wmStale();")}
-	}
-	seq, err := strconv.Atoi(parts[1])
-	if err != nil {
-		return notFound()
-	}
-	var args json.RawMessage = []byte("{}")
-	if len(parts) == 4 && parts[3] != "" && parts[3] != "_" {
-		b, err := base64.RawURLEncoding.DecodeString(parts[3])
-		if err != nil {
-			return notFound()
-		}
-		args = b
-	}
-	data, err := a.run(ctx, appCtx, parts[2], args)
-	r := cmdReply{OK: err == nil, Data: data}
-	if err != nil {
-		r.Error = err.Error()
-	}
-	b, _ := json.Marshal(r)
-	return pageAnswer{Status: 200, Body: []byte(fmt.Sprintf("window.__wmReply(%d,%s);", seq, b))}
 }
 
 func (a *App) background(appCtx context.Context, name string, f func(ctx context.Context) error) error {

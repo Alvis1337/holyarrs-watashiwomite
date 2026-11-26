@@ -43,6 +43,7 @@ func main() {
 		}
 	})
 	run(a.scoreLoop)
+	run(a.thumbLoop)
 	if a.ha != nil {
 		run(a.declarePages)
 		run(func(ctx context.Context) {

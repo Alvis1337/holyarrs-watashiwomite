@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -250,6 +252,22 @@ func TestSyncEndToEnd(t *testing.T) {
 	}
 }
 
+// bootOf reads the data a served page carries.
+func bootOf(t *testing.T, body []byte) map[string]any {
+	t.Helper()
+	page := string(body)
+	i := strings.Index(page, "window.__WM_BOOT = ")
+	j := strings.Index(page[i:], ";</script>")
+	if i < 0 || j < 0 {
+		t.Fatalf("no boot data in the page")
+	}
+	var v map[string]any
+	if err := json.Unmarshal([]byte(page[i+len("window.__WM_BOOT = "):i+j]), &v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
 func TestPageFiles(t *testing.T) {
 	a := newApp(Config{DataDir: t.TempDir()})
 	get := func(p string) pageAnswer {
@@ -260,27 +278,69 @@ func TestPageFiles(t *testing.T) {
 		}
 		return v.(pageAnswer)
 	}
+	arg := func(v any) string {
+		b, _ := json.Marshal(v)
+		return base64.RawURLEncoding.EncodeToString(b)
+	}
+	// A poster the dashboard shows, carried inside the page.
+	a.update(func(s *State) { s.Entries = []Entry{{MAL: MALEntry{ID: 42, Title: "</script><b>x"}, Status: StSynced}} })
+	_ = ensureDir(dataPath(a.cfg.DataDir, "thumbs"))
+	_ = os.WriteFile(a.thumbPath(42), []byte{0xff, 0xd8, 0xff}, 0o600)
+
 	idx := get("index.html")
-	if idx.Status != 200 || !strings.Contains(string(idx.Body), a.nonce) || strings.Contains(string(idx.Body), "{{KEY}}") {
-		t.Errorf("index carries the key")
+	page := string(idx.Body)
+	if idx.Status != 200 || strings.Contains(page, "{{") {
+		t.Fatalf("index: %d", idx.Status)
 	}
-	if get("app.js").Status != 200 || get("app.css").Status != 200 || get("icon.svg").Status != 200 {
-		t.Error("static files")
+	// HolyArrs 1.3.1 lets the frame load nothing by address: everything inline.
+	for _, bad := range []string{`src="app`, `href="app`, `src="img`, `src="icon`, `<script src`} {
+		if strings.Contains(page, bad) {
+			t.Errorf("the page loads a file: %s", bad)
+		}
 	}
-	st := get("state/123.js")
-	if st.Status != 200 || !strings.HasPrefix(string(st.Body), "window.__wmState({") {
-		t.Errorf("state: %.80s", st.Body)
+	if strings.Count(page, "</script>") != 2 {
+		t.Errorf("a title broke out of the script: %d closing tags", strings.Count(page, "</script>"))
 	}
-	if get("../state.json").Status != 404 || get("web/app.js").Status != 404 || get("img/99.jpg").Status != 404 {
-		t.Error("anything else is not found")
+	boot := bootOf(t, idx.Body)
+	if boot["key"] != a.nonce {
+		t.Error("the key is in the page")
 	}
-	// The answer travels as JSON with the body in base64, as HolyArrs reads it.
-	b, _ := json.Marshal(idx)
-	var back struct {
-		Status int    `json:"status"`
-		Body   []byte `json:"body"`
+	if th, _ := boot["thumbs"].(map[string]any); !strings.HasPrefix(th["42"].(string), "data:image/jpeg;base64,") {
+		t.Errorf("poster inline: %v", boot["thumbs"])
 	}
-	if json.Unmarshal(b, &back) != nil || back.Status != 200 || len(back.Body) != len(idx.Body) {
-		t.Error("answer encoding")
+
+	v := bootOf(t, get("v/"+arg(map[string]any{"tab": "settings"})+".html").Body)
+	if view, _ := v["view"].(map[string]any); view["tab"] != "settings" {
+		t.Errorf("view kept: %v", v["view"])
+	}
+	if th, _ := v["thumbs"].(map[string]any); len(th) != 0 {
+		t.Error("settings carries no posters")
+	}
+
+	r := bootOf(t, get("c/"+a.nonce+"/ping/_/_.html").Body)["result"].(map[string]any)
+	if r["cmd"] != "ping" || r["ok"] != true || r["data"] != "pong" {
+		t.Errorf("ping: %v", r)
+	}
+	r = bootOf(t, get("c/oldkey/sync/_/_.html").Body)["result"].(map[string]any)
+	if r["ok"] == true || !strings.Contains(r["error"].(string), "restarted") {
+		t.Errorf("an old key runs nothing: %v", r)
+	}
+	r = bootOf(t, get("c/"+a.nonce+"/prefs/!!!/_.html").Body)["result"].(map[string]any)
+	if r["ok"] == true {
+		t.Errorf("unreadable args: %v", r)
+	}
+	r = bootOf(t, get("c/"+a.nonce+"/prefs/"+arg(map[string]any{"statuses": []string{"completed"}})+"/_.html").Body)["result"].(map[string]any)
+	if r["ok"] != true {
+		t.Errorf("prefs: %v", r)
+	}
+	a.view(func(s *State) {
+		if len(s.Prefs.Statuses) != 1 || s.Prefs.Statuses[0] != "completed" {
+			t.Errorf("prefs saved: %v", s.Prefs.Statuses)
+		}
+	})
+	for _, p := range []string{"app.js", "state/1.js", "img/42.jpg", "../state.json", "c/x.html"} {
+		if get(p).Status != 404 {
+			t.Errorf("%s should be not found", p)
+		}
 	}
 }

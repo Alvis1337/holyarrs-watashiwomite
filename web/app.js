@@ -1,12 +1,18 @@
-// Watashiwomite page. It runs in HolyArrs' sandboxed frame: no fetch, no
-// storage. Data arrives as state/<n>.js and commands go out as
-// cmd/<key>/<n>/<name>/<args>.js (see pages.go).
+// Watashiwomite page. HolyArrs 1.3.1 shows it in a sandboxed frame that can
+// load no file by address, so the plugin sends the whole page each time with
+// its data inside (window.__WM_BOOT), and every action reloads the frame at
+// c/<key>/<action>/<args>/<view>.html (see pages.go).
 (function () {
   "use strict";
-  const KEY = window.__WM_KEY;
-  let S = null;            // the page state from the plugin
-  let stale = false;       // the plugin restarted with a new key
-  const ui = { tab: "dashboard", filter: "all", list: "all", q: "", detail: null, removeSel: new Set(), famOpen: new Set() };
+  const BOOT = window.__WM_BOOT || {};
+  const KEY = BOOT.key;
+  let S = BOOT.state;
+  const THUMBS = BOOT.thumbs || {};
+  const BASE = location.pathname.split("/").slice(0, 5).join("/") + "/";
+  const ui = Object.assign({ tab: "dashboard", filter: "all", list: "all", q: "", detail: null, detailFrom: "dashboard", famOpen: [], removeSel: [],
+    fixQ: null, fixKind: null, fixSeason: null, loginUrl: "", link: null, okMsg: "", awaitRemoval: false, openedAt: Date.now(), tries: 0 }, BOOT.view || {});
+  ui.famOpen = new Set(ui.famOpen);
+  ui.removeSel = new Set(ui.removeSel);
   const LABEL = { watching: "Watching", plan_to_watch: "Plan to watch", completed: "Completed", on_hold: "On hold", dropped: "Dropped" };
   const STATE = { synced: "In Library", added: "Added", pending: "Needs sync", not_found: "Not found", error: "Error", skipped: "Skipped", asked: "Requested", limit: "Limit reached" };
   const TYPE = { tv: "TV", ona: "ONA", ova: "OVA", movie: "Movie", special: "Special", tv_special: "TV special", music: "Music" };
@@ -22,68 +28,37 @@
     bytes.forEach((b) => (bin += String.fromCharCode(b)));
     return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   }
-  let seq = 0;
-  const waiting = {};
-  function addScript(src, onerror) {
-    const s = document.createElement("script");
-    s.src = src;
-    s.async = true;
-    s.onload = () => s.remove();
-    s.onerror = () => { s.remove(); if (onerror) onerror(); };
-    document.head.appendChild(s);
+  function viewArg() {
+    const v = Object.assign({}, ui, { famOpen: [...ui.famOpen], removeSel: [...ui.removeSel] });
+    delete v.fixList;
+    return b64url(JSON.stringify(v));
   }
-  window.__wmReply = function (n, r) {
-    const w = waiting[n];
-    if (!w) return;
-    delete waiting[n];
-    clearTimeout(w.t);
-    r.ok ? w.res(r.data) : w.rej(new Error(r.error || "Failed"));
-  };
-  window.__wmStale = function () {
-    stale = true;
-    render();
-  };
-  function cmd(name, args) {
-    return new Promise((res, rej) => {
-      const n = ++seq;
-      const a = args ? b64url(JSON.stringify(args)) : "_";
-      waiting[n] = { res, rej, t: setTimeout(() => { delete waiting[n]; rej(new Error("The plugin did not answer in time")); }, 20000) };
-      addScript(`cmd/${KEY}/${n}/${name}/${a}.js`, () => { if (waiting[n]) { clearTimeout(waiting[n].t); delete waiting[n]; rej(new Error("The plugin could not be reached")); } });
-    });
+  let leaving = false;
+  function go(path) {
+    if (leaving) return;
+    leaving = true;
+    document.body.classList.add("busy");
+    location.replace(BASE + path);
   }
-  let loading = false;
-  window.__wmState = function (d) {
-    loading = false;
-    S = d;
-    render();
-  };
-  function load() {
-    if (loading) return;
-    loading = true;
-    addScript(`state/${Date.now()}.js`, () => { loading = false; });
+  // act runs one action: the frame reloads with its result.
+  function act(name, args, okMsg) {
+    ui.okMsg = okMsg || "";
+    go(`c/${KEY}/${name}/${args ? b64url(JSON.stringify(args)) : "_"}/${viewArg()}.html`);
   }
-  function poll() {
-    load();
-    const fast = S && S.progress && S.progress.running;
-    setTimeout(poll, fast ? 1500 : 20000);
+  function refresh() {
+    ui.okMsg = "";
+    go(`v/${viewArg()}.html`);
+  }
+  function thumb(id, cls) {
+    const t = THUMBS[String(id)];
+    return t ? `<img loading="lazy" ${cls ? `class="${cls}"` : ""} src="${t}" alt="">` : `<span class="noimg ${cls || ""}" aria-hidden="true"></span>`;
   }
   function toast(msg, bad) {
     const t = document.createElement("div");
     t.className = "toast" + (bad ? " bad" : "");
     t.textContent = msg;
     $("#toasts").appendChild(t);
-    setTimeout(() => t.remove(), bad ? 7000 : 3500);
-  }
-  async function act(name, args, ok) {
-    try {
-      const d = await cmd(name, args);
-      if (ok) toast(typeof ok === "function" ? ok(d) : ok);
-      setTimeout(load, 250);
-      return d;
-    } catch (e) {
-      toast(e.message, true);
-      throw e;
-    }
+    setTimeout(() => t.remove(), bad ? 8000 : 3500);
   }
   function ago(t) {
     if (!t || t.startsWith("0001")) return "never";
@@ -110,7 +85,8 @@
     const who = S.mal.user ? `<span class="chip" title="MyAnimeList">● ${esc(S.mal.user)}</span>` : `<span class="chip">Not signed in</span>`;
     $("#topActions").innerHTML = `${who}
       <button class="btn" data-do="preview" ${p.running || !S.mal.user ? "disabled" : ""}>Preview</button>
-      <button class="btn primary" data-do="sync" ${p.running ? "disabled" : ""}>${p.running ? "Working…" : "Sync now"}</button>`;
+      <button class="btn primary" data-do="sync" ${p.running ? "disabled" : ""}>${p.running ? "Working…" : "Sync now"}</button>
+      <button class="btn" id="refresh" title="Load the latest">↻</button>`;
     const pr = $("#progress");
     if (p.running) {
       const pct = p.of > 0 ? Math.round((p.done / p.of) * 100) : 0;
@@ -125,10 +101,6 @@
   function kindLabel(k) { return ({ sync: "Sync", preview: "Preview", search: "Search missing", refresh: "Refresh metadata", remove: "Removing" })[k] || k; }
 
   function render() {
-    if (stale) {
-      $("#main").innerHTML = `<div class="panel note warn">The plugin restarted. Open this page again from the sidebar to keep going.</div>`;
-      return;
-    }
     if (!S) return;
     renderTop();
     const views = { dashboard: viewDashboard, sync: viewSync, family: viewFamily, history: viewHistory, settings: viewSettings };
@@ -217,7 +189,7 @@
     const season = e.match && e.match.season ? `S${e.match.season} · ` : "";
     const prog = e.total > 0 ? `<div class="mini"><i style="width:${Math.min(100, Math.round((e.have / e.total) * 100))}%"></i></div><span class="s">${e.have}/${e.total} in Library${e.getting ? " · " + e.getting + " downloading" : ""}</span>` : "";
     return `<button class="card" data-detail="${i}">
-      <div class="poster"><img loading="lazy" src="img/${m.id}.jpg" alt="" onerror="this.style.visibility='hidden'">
+      <div class="poster">${thumb(m.id)}
         <span class="badge b-${e.status}">${esc(STATE[e.status] || e.status)}</span>${e.override ? `<span class="pin" title="Matched by hand">📌</span>` : ""}</div>
       <div class="body"><span class="t">${esc(m.title)}</span>
         <span class="s">${season}${esc(TYPE[m.media_type] || m.media_type || "")}${m.episodes ? " · " + m.episodes + " eps" : ""}</span>
@@ -246,14 +218,14 @@
     const fix = `<div class="section"><h3>${e.override ? "Matched by hand" : "Fix match"}</h3>
         ${e.override ? `<p class="muted small">📌 A manual match is in place. <button class="btn small" id="dClearOv">Clear manual match</button></p>` : ""}
         <div class="row"><input type="search" id="fixQ" value="${esc(ui.fixQ != null ? ui.fixQ : m.en || m.title)}" style="flex:1;min-width:180px">
-          <select id="fixKind"><option value="show" ${!mt || mt.kind !== "movie" ? "selected" : ""}>Show</option><option value="movie" ${mt && mt.kind === "movie" ? "selected" : ""}>Movie</option></select>
-          <label class="row small muted">Season <input type="number" id="fixSeason" min="0" max="200" value="${season}" style="width:70px"></label>
+          <select id="fixKind"><option value="show" ${(ui.fixKind || (mt && mt.kind)) !== "movie" ? "selected" : ""}>Show</option><option value="movie" ${(ui.fixKind || (mt && mt.kind)) === "movie" ? "selected" : ""}>Movie</option></select>
+          <label class="row small muted">Season <input type="number" id="fixSeason" min="0" max="200" value="${ui.fixSeason != null ? ui.fixSeason : season}" style="width:70px"></label>
           <button class="btn" id="fixGo">Search</button></div>
-        <div id="fixResults" class="list" style="margin-top:8px">${ui.fixResults || ""}</div></div>`;
+        <div id="fixResults" class="list" style="margin-top:8px">${fixResultsHTML()}</div></div>`;
     $("#modal").hidden = false;
     $("#modal").innerHTML = `<div class="dialog" role="dialog" aria-modal="true" aria-label="${esc(m.title)}">
       <header><h2>${esc(m.title)}</h2><button class="btn small" data-close>Close</button></header>
-      <div class="content"><div class="detail"><img src="img/${m.id}.jpg" alt="" onerror="this.style.visibility='hidden'">
+      <div class="content"><div class="detail">${thumb(m.id, "big")}
         <div><dl class="kv">
           ${m.en && m.en !== m.title ? `<dt>English</dt><dd>${esc(m.en)}</dd>` : ""}${m.ja ? `<dt>Japanese</dt><dd>${esc(m.ja)}</dd>` : ""}
           <dt>Type</dt><dd>${esc(TYPE[m.media_type] || m.media_type)}${m.episodes ? " · " + m.episodes + " episodes" : ""}${m.year ? " · " + m.year : ""}</dd>
@@ -266,22 +238,23 @@
           ${lib}${malEdit}</div></div>${ui.detailFrom === "family" ? "" : fix}</div></div>`;
   }
   function openDetail(i, from) {
-    ui.detail = i; ui.detailFrom = from || "dashboard"; ui.fixResults = ""; ui.fixQ = null;
+    ui.detail = i; ui.detailFrom = from || "dashboard"; ui.fixList = null; ui.fixQ = null; ui.fixKind = null; ui.fixSeason = null;
     renderDetail();
   }
-  function closeModal() { ui.detail = null; ui.fixResults = ""; $("#modal").hidden = true; $("#modal").innerHTML = ""; }
-  async function fixSearch() {
-    const term = $("#fixQ").value, kind = $("#fixKind").value;
-    ui.fixQ = term;
-    $("#fixResults").innerHTML = `<p class="muted">Searching…</p>`;
-    try {
-      const rs = await cmd("lookup", { kind, term });
-      ui.fixResults = rs.length ? rs.map((r, k) => `<div class="item"><div class="grow"><b>${esc(r.name)}${r.year ? " (" + r.year + ")" : ""}</b>
+  function closeModal() { ui.detail = null; ui.fixList = null; ui.fixQ = null; ui.fixKind = null; ui.fixSeason = null; $("#modal").hidden = true; $("#modal").innerHTML = ""; }
+  function fixSearch() {
+    ui.fixQ = $("#fixQ").value;
+    ui.fixKind = $("#fixKind").value;
+    ui.fixSeason = +$("#fixSeason").value || 0;
+    act("lookup", { kind: ui.fixKind, term: ui.fixQ });
+  }
+  function fixResultsHTML() {
+    const rs = ui.fixList;
+    if (!rs) return "";
+    if (!rs.length) return `<p class="muted">No results. Try the English or Japanese name.</p>`;
+    return rs.map((r, k) => `<div class="item"><div class="grow"><b>${esc(r.name)}${r.year ? " (" + r.year + ")" : ""}</b>
           <span class="muted small">${esc(r.id)}${r.language ? " · " + esc(r.language) : ""} — ${esc(r.overview)}</span></div>
-          <button class="btn small primary" data-use="${k}">Use this</button></div>`).join("") : `<p class="muted">No results. Try the English or Japanese name.</p>`;
-      ui.fixList = rs;
-    } catch (e) { ui.fixResults = `<p class="note bad">${esc(e.message)}</p>`; }
-    $("#fixResults").innerHTML = ui.fixResults;
+          <button class="btn small primary" data-use="${k}">Use this</button></div>`).join("");
   }
 
   // ---------- sync ----------
@@ -323,7 +296,7 @@
       <div class="panel"><h2>Remove from the Library</h2>${removal}</div>`;
   }
   function itemRow(e, attrs) {
-    return `<div class="item" ${attrs || ""} style="cursor:pointer"><img loading="lazy" src="img/${e.mal.id}.jpg" alt="" onerror="this.style.visibility='hidden'">
+    return `<div class="item" ${attrs || ""} style="cursor:pointer">${thumb(e.mal.id)}
       <div class="grow"><b>${esc(e.mal.title)}</b><span class="muted small"><span class="dot d-${e.status}"></span>${esc(STATE[e.status] || e.status)}${e.match ? " · " + esc(e.match.name) + (e.match.season ? " S" + e.match.season : "") : ""}${e.message ? " — " + esc(e.message) : ""}</span></div></div>`;
   }
 
@@ -339,7 +312,7 @@
           <span class="muted small">Synced ${esc(ago(ps.last_sync))} · ${n("synced")} in the Library · ${n("asked")} requested · ${n("not_found")} not found${n("limit") ? " · " + n("limit") + " waiting on the weekly limit" : ""}</span></div>
           <span class="row"><button class="btn small" data-fam="${ps.user_id}">${open ? "Hide" : "Show"} list</button><button class="btn small danger" data-unlink="${ps.user_id}">Unlink</button></span></div>
         ${ps.error ? `<p class="note bad">${esc(ps.error)}</p>` : ""}
-        ${open ? `<div class="list" style="margin-top:8px">${(ps.entries || []).map((e, i) => `<div class="item"><img loading="lazy" src="img/${e.mal.id}.jpg" alt="" onerror="this.style.visibility='hidden'">
+        ${open ? `<div class="list" style="margin-top:8px">${(ps.entries || []).map((e, i) => `<div class="item">${thumb(e.mal.id)}
           <div class="grow"><b>${esc(e.mal.title)}</b><span class="muted small"><span class="dot d-${e.status}"></span>${esc(STATE[e.status] || e.status)} · ${esc(LABEL[e.mal.status] || "")}${e.message ? " — " + esc(e.message) : ""}</span></div>
           ${e.status === "asked" ? `<button class="btn small" data-forget="${ps.user_id}:${e.mal.id}" title="Ask again at the next sync">Ask again</button>` : ""}</div>`).join("")}</div>` : ""}</div>`;
     }).join("");
@@ -352,9 +325,16 @@
           <li>Give them the code. In HolyArrs they open <b>My account → Linked plugins</b> and enter it.</li>
           <li>The next sync reads their list.</li></ol>
         <div class="row"><input type="text" id="linkUser" placeholder="MAL user name" style="flex:1;min-width:160px"><button class="btn primary" id="linkGo">Make code</button></div>
-        <div id="linkOut" style="margin-top:10px">${ui.linkOut || ""}</div>
+        <div id="linkOut" style="margin-top:10px">${linkHTML()}</div>
         ${codes ? `<h3 style="margin-top:12px">Codes waiting</h3><div class="list">${codes}</div>` : ""}</div></div>
       ${people || `<div class="empty">No one has linked yet.</div>`}`;
+  }
+
+  function linkHTML() {
+    const l = ui.link;
+    if (!l) return "";
+    if (l.error) return `<p class="note bad">${esc(l.error)}</p>`;
+    return `<p>Code for <b>${esc(l.user)}</b>:</p><span class="code">${esc(l.code)}</span><p class="muted small">Runs out ${esc(when(l.expires))}. They enter it in HolyArrs → My account → Linked plugins.</p>`;
   }
 
   // ---------- history ----------
@@ -414,60 +394,49 @@
         <button class="btn" data-do="remap">Fetch now</button>
         <p class="muted small">Watashiwomite ${esc(S.version)}. Schedule and MAL client live in the plugin settings.</p></div></div>`;
   }
-  async function savePrefs(change) {
-    const p = Object.assign({}, S.prefs, change);
-    try {
-      S.prefs = await cmd("prefs", p);
-      toast("Saved");
-      render();
-    } catch (e) { toast(e.message, true); render(); }
+  function savePrefs(change) {
+    act("prefs", Object.assign({}, S.prefs, change), "Saved");
   }
 
   // ---------- events ----------
-  document.addEventListener("click", async (ev) => {
+  document.addEventListener("click", (ev) => {
     const t = ev.target.closest("button, a, [data-detail], [data-pdetail]");
     if (!t) { if (ev.target === $("#modal")) closeModal(); return; }
     const d = t.dataset;
     if (d.tab) { ev.preventDefault(); ui.tab = d.tab; render(); return; }
     if (d.filter) { ui.filter = ui.filter === d.filter ? "all" : d.filter; render(); return; }
     if (d.list) { ui.list = d.list; render(); return; }
-    if (d.detail != null && d.detail !== undefined && t.matches("[data-detail]")) { openDetail(+d.detail); return; }
+    if (t.matches("[data-detail]")) { openDetail(+d.detail); return; }
     if (t.matches("[data-pdetail]")) { openDetail(+d.pdetail, "preview"); return; }
     if (t.matches("[data-close]")) { closeModal(); return; }
+    if (t.id === "refresh") { refresh(); return; }
     if (d.do) {
       const name = d.do;
       if (name === "logout" && !confirm("Sign out of MyAnimeList?")) return;
-      if (name === "login_start") {
-        try { ui.loginUrl = await cmd("login_start"); render(); setTimeout(() => { const el = $("#loginUrl"); if (el) { el.focus(); el.select(); } }, 50); } catch (e) { toast(e.message, true); }
-        return;
-      }
-      const msgs = { sync: "Sync started", preview: "Preview started", search_all: "Searching missing episodes", refresh_all: "Refreshing metadata", remap: "Fetching the mapping", logout: "Signed out", clear_history: "History cleared" };
-      if (name === "removal") ui.removeSel.clear();
-      await act(name, null, msgs[name]).catch(() => {});
+      if (name === "removal") { ui.removeSel.clear(); ui.awaitRemoval = true; ui.tries = 0; }
+      const msgs = { sync: "Sync started", preview: "Preview started", search_all: "Searching missing episodes", refresh_all: "Refreshing metadata", remap: "Fetching the mapping", logout: "Signed out", clear_history: "History cleared", login_start: "" };
+      act(name, null, msgs[name]);
       return;
     }
-    if (t.id === "loginFinish") {
-      const pasted = $("#loginPaste").value;
-      try { const u = await cmd("login_finish", { pasted }); ui.loginUrl = ""; toast("Signed in as " + u); load(); } catch (e) { toast(e.message, true); }
-      return;
-    }
+    if (t.id === "loginFinish") { act("login_finish", { pasted: $("#loginPaste").value }); return; }
     if (t.id === "fixGo") { fixSearch(); return; }
-    if (d.use != null && t.matches("[data-use]")) {
+    if (t.matches("[data-use]")) {
       const e = entryAt(ui.detail), r = ui.fixList[+d.use];
       const season = +$("#fixSeason").value || 0;
-      await act("override", { mal_id: e.mal.id, kind: $("#fixKind").value, id: r.id, name: r.name, season }, "Match saved; the next sync uses it").catch(() => {});
+      const args = { mal_id: e.mal.id, kind: $("#fixKind").value, id: r.id, name: r.name, season };
       closeModal();
+      act("override", args, "Match saved; the next sync uses it");
       return;
     }
-    if (t.id === "dClearOv") { const e = entryAt(ui.detail); await act("clear_override", { mal_id: e.mal.id }, "Manual match cleared").catch(() => {}); closeModal(); return; }
+    if (t.id === "dClearOv") { const e = entryAt(ui.detail); closeModal(); act("clear_override", { mal_id: e.mal.id }, "Manual match cleared"); return; }
     if (t.id === "dSaveMal") {
       const e = entryAt(ui.detail);
-      await act("mal_status", { mal_id: e.mal.id, status: $("#dStatus").value, score: +$("#dScore").value, watched: +$("#dWatched").value }, "Saved to MyAnimeList").catch(() => {});
+      act("mal_status", { mal_id: e.mal.id, status: $("#dStatus").value, score: +$("#dScore").value, watched: +$("#dWatched").value }, "Saved to MyAnimeList");
       return;
     }
     if (d.one) {
       const e = entryAt(ui.detail);
-      await act(d.one, { title_id: e.title_id, season: e.match && S.prefs.list_seasons ? e.match.season || 0 : 0 }, d.one === "search_one" ? "Search started" : "Refresh started").catch(() => {});
+      act(d.one, { title_id: e.title_id, season: e.match && S.prefs.list_seasons ? e.match.season || 0 : 0 }, d.one === "search_one" ? "Search started" : "Refresh started");
       return;
     }
     if (t.id === "rmAll") { (S.removal.items || []).forEach((c) => ui.removeSel.add(c.title_id)); render(); return; }
@@ -475,26 +444,19 @@
     if (t.id === "rmGo") {
       const files = $("#rmFiles").checked;
       if (!confirm(`Remove ${ui.removeSel.size} titles from the Library${files ? " and send their files to the holding folder" : ""}?`)) return;
-      await act("remove", { ids: [...ui.removeSel], delete_files: files }, "Removing…").catch(() => {});
+      const ids = [...ui.removeSel];
       ui.removeSel.clear();
+      act("remove", { ids, delete_files: files }, "Removing…");
       return;
     }
-    if (t.id === "linkGo") {
-      const mal_user = $("#linkUser").value.trim();
-      try {
-        const r = await cmd("link", { mal_user });
-        ui.linkOut = `<p>Code for <b>${esc(mal_user)}</b>:</p><span class="code">${esc(r.code)}</span><p class="muted small">Runs out ${esc(when(r.expires))}. They enter it in HolyArrs → My account → Linked plugins.</p>`;
-        load();
-      } catch (e) { ui.linkOut = `<p class="note bad">${esc(e.message)}</p>`; render(); }
-      return;
-    }
+    if (t.id === "linkGo") { ui.linkUser = $("#linkUser").value.trim(); act("link", { mal_user: ui.linkUser }); return; }
     if (d.unlink) {
       if (!confirm("Unlink this person? Their requests stay; their list is no longer read.")) return;
-      await act("unlink", { user_id: +d.unlink }, "Unlinked").catch(() => {});
+      act("unlink", { user_id: +d.unlink }, "Unlinked");
       return;
     }
-    if (d.fam) { const id = +d.fam; ui.famOpen.has(id) ? ui.famOpen.delete(id) : ui.famOpen.add(id); render(); return; }
-    if (d.forget) { const [u, m] = d.forget.split(":"); await act("forget_asked", { user_id: +u, mal_id: +m }, "It will be asked again at the next sync").catch(() => {}); return; }
+    if (d.fam) { const id = +d.fam; ui.famOpen.has(id) ? ui.famOpen.delete(id) : ui.famOpen.add(id); refresh(); return; }
+    if (d.forget) { const [u, m] = d.forget.split(":"); act("forget_asked", { user_id: +u, mal_id: +m }, "It will be asked again at the next sync"); return; }
   });
   document.addEventListener("change", (ev) => {
     const t = ev.target, d = t.dataset;
@@ -510,7 +472,7 @@
     if (d.rm) { const id = +d.rm; t.checked ? ui.removeSel.add(id) : ui.removeSel.delete(id); render(); return; }
     if (t.id === "dKeep") {
       const e = entryAt(ui.detail);
-      act("keep", { title_id: e.title_id, season: e.match && S.prefs.list_seasons ? e.match.season || 0 : 0, on: t.checked }, t.checked ? "Kept up to date" : "No longer kept up to date").catch(() => { t.checked = !t.checked; });
+      act("keep", { title_id: e.title_id, season: e.match && S.prefs.list_seasons ? e.match.season || 0 : 0, on: t.checked }, t.checked ? "Kept up to date" : "No longer kept up to date");
     }
   });
   document.addEventListener("input", (ev) => {
@@ -521,5 +483,26 @@
     if (ev.key === "Enter" && ev.target.id === "fixQ") fixSearch();
     if (ev.key === "Enter" && ev.target.id === "linkUser") $("#linkGo").click();
   });
-  poll();
+
+  // ---------- start: show the result of the action that brought us here ----------
+  const r = BOOT.result;
+  if (r) {
+    if (r.cmd === "lookup") { ui.fixList = r.ok ? r.data || [] : null; }
+    if (r.cmd === "login_start" && r.ok) ui.loginUrl = r.data;
+    if (r.cmd === "link") ui.link = r.ok ? { user: ui.linkUser, code: r.data.code, expires: r.data.expires } : { error: r.error };
+    if (r.cmd === "login_finish" && r.ok) { ui.loginUrl = ""; toast("Signed in to MyAnimeList as " + r.data); }
+    if (!r.ok && r.cmd !== "link") toast(r.error || "That did not work", true);
+    else if (r.ok && ui.okMsg) toast(ui.okMsg);
+  }
+  ui.okMsg = "";
+  // Plain reloads (v/) carry no result: keep the last search results only when coming from one.
+  if (!r || r.cmd !== "lookup") ui.fixList = null;
+  if (ui.awaitRemoval && S.removal) ui.awaitRemoval = false;
+  render();
+  if (ui.detail != null) renderDetail();
+  if (r && r.cmd === "login_start" && r.ok) setTimeout(() => { const el = $("#loginUrl"); if (el) { el.focus(); el.select(); } }, 50);
+  // Follow running work; HolyArrs' page address lasts ten minutes from opening.
+  if (S.progress && S.progress.running) setTimeout(refresh, 2000);
+  else if (ui.awaitRemoval && ui.tries++ < 20) setTimeout(refresh, 1500);
+  if (Date.now() - ui.openedAt > 9 * 60 * 1000) toast("This page's address runs out after ten minutes. If an action stops working, open Watashiwomite again from the sidebar.", true);
 })();

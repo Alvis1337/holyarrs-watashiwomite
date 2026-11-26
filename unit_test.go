@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"image"
+	"image/color"
 	"regexp"
 	"strings"
 	"testing"
@@ -232,21 +234,18 @@ func TestWidgetCard(t *testing.T) {
 	}
 }
 
-func TestCommandKey(t *testing.T) {
-	a := newApp(Config{DataDir: t.TempDir()})
-	ans := a.command(nil, nil, "wrongkey/1/ping/_")
-	if !strings.Contains(string(ans.Body), "__wmStale") {
-		t.Errorf("a wrong key says the page is stale: %s", ans.Body)
+func TestShrink(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 300, 400))
+	for y := 0; y < 400; y++ {
+		for x := 0; x < 300; x++ {
+			src.Set(x, y, color.RGBA{200, 10, 10, 255})
+		}
 	}
-	ans = a.command(nil, nil, a.nonce+"/5/ping/_")
-	if string(ans.Body) != `window.__wmReply(5,{"ok":true,"data":"pong"});` {
-		t.Errorf("ping: %s", ans.Body)
+	out := shrink(src, thumbW, thumbH)
+	if out.Bounds().Dx() != thumbW || out.Bounds().Dy() != thumbH {
+		t.Fatalf("size %v", out.Bounds())
 	}
-	ans = a.command(nil, nil, a.nonce+"/6/nope/_")
-	if !strings.Contains(string(ans.Body), `"ok":false`) {
-		t.Errorf("unknown: %s", ans.Body)
-	}
-	if ans := a.command(nil, nil, a.nonce+"/7/prefs/!!!"); ans.Status != 404 {
-		t.Error("bad base64 is refused")
+	if c := out.RGBAAt(40, 70); c.R < 190 || c.G > 20 {
+		t.Errorf("colour kept: %v", c)
 	}
 }

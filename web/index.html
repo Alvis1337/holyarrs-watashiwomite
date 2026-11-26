@@ -4,12 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Watashiwomite</title>
-<link rel="stylesheet" href="app.css">
-<script>window.__WM_KEY = "{{KEY}}";</script>
+<style>{{CSS}}</style>
 </head>
 <body>
 <header class="top">
-  <div class="brand"><img src="icon.svg" alt="" width="28" height="28"><span>Watashiwomite</span></div>
+  <div class="brand"><img src="{{ICON}}" alt="" width="28" height="28"><span>Watashiwomite</span></div>
   <nav class="tabs" role="tablist" id="tabs"></nav>
   <div class="actions" id="topActions"></div>
 </header>
@@ -17,6 +16,7 @@
 <main id="main" aria-live="polite"><p class="muted pad">Loading…</p></main>
 <div id="modal" class="modal" hidden></div>
 <div id="toasts" class="toasts" aria-live="assertive"></div>
-<script src="app.js"></script>
+<script>window.__WM_BOOT = {{BOOT}};</script>
+<script>{{JS}}</script>
 </body>
 </html>

@@ -28,7 +28,8 @@ type App struct {
 
 	nonce string // the page's command key, new on every start
 
-	scoreQ chan int // MAL ids whose community score to fetch
+	scoreQ    chan int      // MAL ids whose community score to fetch
+	thumbWake chan struct{} // a page wants posters
 
 	previewMu sync.Mutex
 	preview   *Preview       // the last preview, shown until the next sync
@@ -50,7 +51,7 @@ var errBusy = errors.New("another sync or batch is running; wait for it to finis
 
 func newApp(cfg Config) *App {
 	a := &App{cfg: cfg, mal: newMAL(cfg), maps: newMappings(cfg.DataDir), saved: make(chan struct{}, 1),
-		nonce: randomText(24), scoreQ: make(chan int, 512)}
+		nonce: randomText(24), scoreQ: make(chan int, 512), thumbWake: make(chan struct{}, 1)}
 	if cfg.Connected() {
 		a.ha = newHA(cfg.Target, cfg.Token)
 	}
