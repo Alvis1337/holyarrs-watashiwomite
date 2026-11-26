@@ -38,6 +38,7 @@ type App struct {
 	metaMu  sync.Mutex
 	folders []Folder
 	rules   []Rules
+	users   []Person
 }
 
 // Preview is what a sync would do, written nowhere.

@@ -304,7 +304,7 @@
   function viewFamily() {
     const p = S.prefs;
     const lists = S.statuses.map((s) => `<label class="check"><input type="checkbox" data-pref-list="family_statuses" value="${s}" ${p.family_statuses.includes(s) ? "checked" : ""}> ${LABEL[s]}</label>`).join("");
-    const codes = (S.codes || []).map((c) => `<div class="item"><div class="grow"><b>${esc(c.mal_user)}</b><span class="muted small">Code ${esc(c.code)} · runs out ${esc(when(c.expires))}</span></div></div>`).join("");
+    const codes = (S.codes || []).map((c) => `<div class="item"><div class="grow"><b>${esc(c.mal_user)}</b><span class="muted small">${c.for ? "For " + esc(c.for) + " · " : ""}Code ${esc(c.code)} · runs out ${esc(when(c.expires))}</span></div></div>`).join("");
     const people = (S.people || []).map((ps) => {
       const n = (k) => (ps.entries || []).filter((e) => e.status === k).length;
       const open = ui.famOpen.has(ps.user_id);
@@ -321,15 +321,26 @@
         <p class="muted small">Requests are made as each person, so their weekly limits and your approval apply. Each anime is asked for once.</p>
         <h3>Their lists to read</h3>${lists}</div>
       <div class="panel"><h2>Link someone</h2>
-        <ol class="steps"><li>Type their MyAnimeList user name (their list must be public) and make a code.</li>
+        <ol class="steps"><li>Type their MyAnimeList user name (their list must be public), pick their HolyArrs account, and make a code.</li>
           <li>Give them the code. In HolyArrs they open <b>My account → Linked plugins</b> and enter it.</li>
           <li>The next sync reads their list.</li></ol>
-        <div class="row"><input type="text" id="linkUser" placeholder="MAL user name" style="flex:1;min-width:160px"><button class="btn primary" id="linkGo">Make code</button></div>
+        <div class="row"><input type="text" id="linkUser" placeholder="MAL user name" value="${esc(ui.linkUser || "")}" style="flex:1;min-width:140px">
+          <select id="linkWho"><option value="">Whose list is it?</option>${(S.users || []).filter((u) => u.name !== "owner").map((u) => `<option value="${u.id}" ${String(ui.linkWho) === String(u.id) ? "selected" : ""}>${esc(u.name)}</option>`).join("")}</select>
+          <button class="btn primary" id="linkGo">Make code</button></div>
+        ${(S.users || []).length <= 1 ? `<p class="muted small">Only people with a HolyArrs account can be picked. Family members get one by signing in with Cloudflare once.</p>` : ""}
         <div id="linkOut" style="margin-top:10px">${linkHTML()}</div>
         ${codes ? `<h3 style="margin-top:12px">Codes waiting</h3><div class="list">${codes}</div>` : ""}</div></div>
-      ${people || `<div class="empty">No one has linked yet.</div>`}`;
+      ${waiting()}${people || (waiting() ? "" : `<div class="empty">No one has linked yet.</div>`)}`;
   }
 
+  function waiting() {
+    const synced = new Set((S.people || []).map((p) => p.user_id));
+    const w = (S.assigned || []).filter((a) => !synced.has(a.user_id));
+    if (!w.length) return "";
+    return `<div class="panel"><h3>Linked, not synced yet</h3><div class="list">${w.map((a) => `<div class="item"><div class="grow"><b>${esc(a.name)}</b>
+      <span class="muted small">MAL: ${esc(a.mal_user)} · read at the next sync, once they've entered their code</span></div>
+      <button class="btn small danger" data-unlink="${a.user_id}">Remove</button></div>`).join("")}</div></div>`;
+  }
   function linkHTML() {
     const l = ui.link;
     if (!l) return "";
@@ -449,7 +460,13 @@
       act("remove", { ids, delete_files: files }, "Removing…");
       return;
     }
-    if (t.id === "linkGo") { ui.linkUser = $("#linkUser").value.trim(); act("link", { mal_user: ui.linkUser }); return; }
+    if (t.id === "linkGo") {
+      ui.linkUser = $("#linkUser").value.trim();
+      ui.linkWho = $("#linkWho").value;
+      if (!ui.linkWho) { toast("Pick whose list it is", true); return; }
+      act("link", { mal_user: ui.linkUser, user_id: +ui.linkWho });
+      return;
+    }
     if (d.unlink) {
       if (!confirm("Unlink this person? Their requests stay; their list is no longer read.")) return;
       act("unlink", { user_id: +d.unlink }, "Unlinked");

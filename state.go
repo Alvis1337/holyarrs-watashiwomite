@@ -89,9 +89,21 @@ type PersonState struct {
 	Asked    map[string]int64 `json:"asked"` // "mal id" -> unix time asked
 }
 
+// Assignment is a MAL user name the owner gave a HolyArrs person when making
+// their code. HolyArrs 1.3.1 cannot tell a plugin who entered a code, so the
+// plugin acts for the person named here (HolyArrs still refuses until that
+// person has entered it).
+type Assignment struct {
+	UserID  int64     `json:"user_id"`
+	Name    string    `json:"name"`
+	MALUser string    `json:"mal_user"`
+	Since   time.Time `json:"since"`
+}
+
 // PendingCode is a link code made for a person, until they enter it.
 type PendingCode struct {
 	MALUser string    `json:"mal_user"`
+	For     string    `json:"for,omitempty"`
 	Code    string    `json:"code"`
 	Expires time.Time `json:"expires"`
 }
@@ -112,6 +124,7 @@ type State struct {
 	Overrides map[int]Override       `json:"overrides"`
 	ByPlugin  map[int64]int          `json:"by_plugin"` // title id -> MAL id that added it
 	People    map[int64]*PersonState `json:"people"`
+	Assigned  map[int64]Assignment   `json:"assigned"`
 	Codes     []PendingCode          `json:"codes"`
 	Scores    map[int]ScoreCache     `json:"scores"`
 }
@@ -130,6 +143,9 @@ func (s *State) fill() {
 	}
 	if s.People == nil {
 		s.People = map[int64]*PersonState{}
+	}
+	if s.Assigned == nil {
+		s.Assigned = map[int64]Assignment{}
 	}
 	if s.Scores == nil {
 		s.Scores = map[int]ScoreCache{}

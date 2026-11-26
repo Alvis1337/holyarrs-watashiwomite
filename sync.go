@@ -319,7 +319,16 @@ func itoa(n int) string {
 // so their own weekly limits and approval apply. Returns how many it asked.
 func (a *App) syncFamily(ctx context.Context) (int, error) {
 	links, err := a.ha.Links(ctx)
-	if err != nil {
+	if err != nil && (isStatus(err, http.StatusForbidden) || isStatus(err, http.StatusNotFound)) {
+		// HolyArrs before the links route (1.3.1): use who the owner named.
+		links = nil
+		a.view(func(s *State) {
+			for _, as := range s.Assigned {
+				links = append(links, Link{UserID: as.UserID, External: as.MALUser})
+			}
+		})
+		sort.Slice(links, func(i, j int) bool { return links[i].UserID < links[j].UserID })
+	} else if err != nil {
 		return 0, err
 	}
 	names := map[int64]string{}
@@ -340,6 +349,9 @@ func (a *App) syncFamily(ctx context.Context) (int, error) {
 		keep := map[int64]bool{}
 		for _, l := range links {
 			keep[l.UserID] = true
+		}
+		for id := range s.Assigned {
+			keep[id] = true
 		}
 		for id := range s.People {
 			if !keep[id] {
@@ -450,6 +462,11 @@ func (a *App) syncFamily(ctx context.Context) (int, error) {
 			case isStatus(err, http.StatusTooManyRequests) || (err != nil && strings.Contains(strings.ToLower(err.Error()), "limit")):
 				limited = true
 				en.Status, en.Message = StLimit, "Weekly request limit reached; tried again next sync"
+			case isStatus(err, http.StatusForbidden) && strings.Contains(err.Error(), "linked"):
+				// They haven't entered their code yet: stop for now, nothing is marked.
+				ps.Error = name + " hasn't entered their code yet (My account → Linked plugins in HolyArrs)."
+				limited = true
+				en.Status, en.Message = StPending, "Waiting for their code"
 			case isStatus(err, http.StatusForbidden):
 				en.Status, en.Message = StError, "Not allowed to make requests: "+err.Error()
 				h.Errors++

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -203,6 +204,8 @@ type pageState struct {
 	Preview   *Preview         `json:"preview,omitempty"`
 	Removal   *removalResult   `json:"removal,omitempty"`
 	Folders   []Folder         `json:"folders"`
+	Users     []Person         `json:"users"`
+	Assigned  []Assignment     `json:"assigned"`
 	Rules     []Rules          `json:"rules"`
 	Mapping   map[string]any   `json:"mapping"`
 	Overrides map[int]Override `json:"overrides"`
@@ -248,8 +251,16 @@ func (a *App) pageState(ctx context.Context) pageState {
 	ps.Removal = a.removal
 	a.previewMu.Unlock()
 	a.metaMu.Lock()
-	ps.Folders, ps.Rules = a.folders, a.rules
+	ps.Folders, ps.Rules, ps.Users = a.folders, a.rules, a.users
 	a.metaMu.Unlock()
+	a.view(func(s *State) {
+		for _, as := range s.Assigned {
+			ps.Assigned = append(ps.Assigned, as)
+		}
+	})
+	sort.Slice(ps.Assigned, func(i, j int) bool {
+		return strings.ToLower(ps.Assigned[i].Name) < strings.ToLower(ps.Assigned[j].Name)
+	})
 	ps.Mapping = map[string]any{"count": a.maps.Count(), "fetched": a.maps.Fetched()}
 	if ps.Entries == nil {
 		ps.Entries = []Entry{}
@@ -263,6 +274,11 @@ func (a *App) metaLoop(ctx context.Context) {
 		if fs, err := a.ha.Folders(ctx); err == nil {
 			a.metaMu.Lock()
 			a.folders = fs
+			a.metaMu.Unlock()
+		}
+		if us, err := a.ha.Users(ctx); err == nil {
+			a.metaMu.Lock()
+			a.users = us
 			a.metaMu.Unlock()
 		}
 		if rs, err := a.ha.PickRules(ctx); err == nil {
@@ -539,11 +555,23 @@ func (a *App) run(ctx, appCtx context.Context, name string, raw json.RawMessage)
 	case "link":
 		var in struct {
 			MALUser string `json:"mal_user"`
+			UserID  int64  `json:"user_id"`
 		}
 		_ = json.Unmarshal(raw, &in)
 		user := strings.TrimSpace(in.MALUser)
 		if !validMALUser(user) {
 			return nil, errors.New("type their MyAnimeList user name (letters, digits, - and _)")
+		}
+		var who string
+		a.metaMu.Lock()
+		for _, u := range a.users {
+			if u.ID == in.UserID {
+				who = u.Name
+			}
+		}
+		a.metaMu.Unlock()
+		if who == "" {
+			return nil, errors.New("pick who this MAL list belongs to")
 		}
 		if a.ha == nil {
 			return nil, errors.New("not connected to HolyArrs")
@@ -562,7 +590,8 @@ func (a *App) run(ctx, appCtx context.Context, name string, raw json.RawMessage)
 					keep = append(keep, c)
 				}
 			}
-			s.Codes = append(keep, PendingCode{MALUser: user, Code: code, Expires: exp})
+			s.Codes = append(keep, PendingCode{MALUser: user, For: who, Code: code, Expires: exp})
+			s.Assigned[in.UserID] = Assignment{UserID: in.UserID, Name: who, MALUser: user, Since: time.Now()}
 		})
 		return map[string]any{"code": code, "expires": exp}, nil
 
@@ -574,10 +603,12 @@ func (a *App) run(ctx, appCtx context.Context, name string, raw json.RawMessage)
 		if in.UserID <= 0 || a.ha == nil {
 			return nil, errors.New("pick someone")
 		}
-		if err := a.ha.Unlink(ctx, in.UserID); err != nil {
+		// HolyArrs 1.3.1 has no unlink route for plugins; the person can
+		// remove the link under My account. Either way the plugin stops.
+		if err := a.ha.Unlink(ctx, in.UserID); err != nil && !isStatus(err, http.StatusForbidden) && !isStatus(err, http.StatusNotFound) {
 			return nil, err
 		}
-		a.update(func(s *State) { delete(s.People, in.UserID) })
+		a.update(func(s *State) { delete(s.People, in.UserID); delete(s.Assigned, in.UserID) })
 		return nil, nil
 
 	case "forget_asked":
